@@ -385,7 +385,8 @@ async function handle(event) {
     return response(200, { reports }, origin);
   }
 
-  if (!authenticated && (isReportsPath || reportMatch || isUploadsPath || path.endsWith('/tokens'))) authenticated = await cliPrincipal(requestHeaders);
+  if (!authenticated && (isReportsPath || reportMatch || isUploadsPath ||
+      (path.endsWith('/tokens') && ['GET', 'DELETE'].includes(method)))) authenticated = await cliPrincipal(requestHeaders);
   if (!authenticated) {
     return response(401, { error: 'Not authenticated' }, origin);
   }

@@ -707,6 +707,7 @@ function resumeUpload(upload) {
 
 async function initAdmin() {
   const panel = document.getElementById("admin-panel");
+  document.getElementById("token-generate-btn").disabled = true;
   if (!TOKEN_API) {
     panel.style.display = "";
     renderTokenTable([
@@ -744,6 +745,13 @@ async function initAdmin() {
     document.getElementById("report-upload-form").hidden = !data.githubHandle;
     document.getElementById("incomplete-uploads").hidden = !data.githubHandle;
     document.getElementById("report-oauth-required").hidden = !!data.githubHandle;
+    render();
+    loadPrivateEntries();
+    initReportTagPicker();
+    initReportUpload();
+    if (new URLSearchParams(window.location.search).has("submit")) {
+      requestAnimationFrame(() => panel.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
     const tokenResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
     if (tokenResp.ok) renderTokenTable((await tokenResp.json()).tokens);
     try {
@@ -751,18 +759,12 @@ async function initAdmin() {
       if (!shareableResp.ok) throw new Error("Could not load shareable reports");
       const shareable = (await shareableResp.json()).reports;
       document.getElementById("token-reports").innerHTML = shareable.map(r => `<option value="${escHtml(r.reportId || r.id)}">${escHtml(r.title)} — ${escHtml(r.reportId || r.id)}</option>`).join("");
+      document.getElementById("token-generate-btn").disabled = false;
     } catch (_) {
       document.getElementById("token-generate-btn").disabled = true;
       const result = document.getElementById("token-result");
       result.style.display = "";
       result.textContent = "Could not load shareable reports. Refresh the hub to retry.";
-    }
-    render();
-    loadPrivateEntries();
-    initReportTagPicker();
-    initReportUpload();
-    if (new URLSearchParams(window.location.search).has("submit")) {
-      requestAnimationFrame(() => panel.scrollIntoView({ behavior: "smooth", block: "start" }));
     }
   } catch (e) { return; }
 
@@ -791,9 +793,15 @@ async function initAdmin() {
         result.innerHTML = `<strong>New token (${escHtml(group)}):</strong><br>${escHtml(data.token)}<br><br><em>${expiry} Copy and share with ${escHtml(group)} users. This is the only time it will be shown in full.</em>`;
         document.getElementById("token-group").value = "";
         document.getElementById("token-note").value = "";
-        const listResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
-        const listData = await listResp.json();
-        renderTokenTable(listData.tokens);
+        try {
+          const listResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
+          if (!listResp.ok) throw new Error("List refresh failed");
+          const listData = await listResp.json();
+          if (!Array.isArray(listData.tokens)) throw new Error("Invalid token list");
+          renderTokenTable(listData.tokens);
+        } catch (_) {
+          alert("Token created, but the token list could not be refreshed. Copy the token shown above, then refresh the hub before creating another token.");
+        }
       }
     } catch (e) { alert(e.message || "Token creation failed"); }
     btn.disabled = false; btn.textContent = "Generate Token";

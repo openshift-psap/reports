@@ -149,7 +149,23 @@ async function legacyReportId(uri) {
         const result = await s3.send(new GetObjectCommand({ Bucket: CONFIG.s3Bucket, Key: `report-locators-v2/${entry.id}.json` }));
         locator = JSON.parse(await result.Body.transformToString());
       } catch (error) {
-        if (error.name !== 'NoSuchKey' && error.$metadata?.httpStatusCode !== 404) throw error;
+        if (error.name !== 'NoSuchKey' && error.$metadata?.httpStatusCode !== 404) {
+          if (error.$metadata?.httpStatusCode !== 403) throw error;
+          // Prefix-scoped ListBucket rights do not guarantee missing GETs return
+          // 404. Prove absence; a denied existing locator must never bypass its
+          // publication state. Keep every page and permission failure closed.
+          const key = `report-locators-v2/${entry.id}.json`;
+          let cursor;
+          const pages = new Set();
+          do {
+            const result = await s3.send(new ListObjectsV2Command({ Bucket: CONFIG.s3Bucket,
+              Prefix: key, ContinuationToken: cursor }));
+            if ((result.Contents || []).some(item => !item.Key?.startsWith(key) || item.Key === key)) throw error;
+            if (result.IsTruncated && (!result.NextContinuationToken || pages.has(result.NextContinuationToken))) throw error;
+            cursor = result.IsTruncated ? result.NextContinuationToken : undefined;
+            if (cursor) pages.add(cursor);
+          } while (cursor);
+        }
       }
       if (locator) {
         const doc = await fetchS3Json(`report-control-v2/${locator.reportId}.json`);

@@ -41,15 +41,14 @@ Scope is immutable: issue a replacement token to change the selected reports, th
 
 Old unscoped tokens and old token-session cookies are no longer accepted. Request a new scoped token if prompted to sign in again. The token table shows report IDs, version policy, expiry, and status without exposing the full secret.
 
-For command-line token management, `_generator/tokens.py` reuses the report CLI's GitHub Device Flow credential and enforces the same backend permissions (CLI authentication requires organization membership):
+Issue tokens through the hub UI, which shows the report selection and version policy before issuance. For command-line listing and revocation, `_generator/tokens.py` reuses the report CLI's GitHub Device Flow credential and enforces the same backend permissions (CLI authentication requires organization membership):
 
 ```bash
-python3 _generator/tokens.py generate --report-id <stable-report-id> --group engineering --days 7 Comparison review
 python3 _generator/tokens.py list
 python3 _generator/tokens.py revoke <displayed-prefix>
 ```
 
-Repeat `--report-id` to select multiple reports. The utility no longer writes token records directly to S3; `rotate` and `migrate-hashes` are retired. Generate an explicitly scoped replacement and revoke the prior token instead.
+CLI issuance is not supported. The utility no longer writes token records directly to S3; `generate`, `rotate`, and `migrate-hashes` are retired. Issue an explicitly scoped replacement through the UI and revoke the prior token instead.
 
 ## Submit a report
 

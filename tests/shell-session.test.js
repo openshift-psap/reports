@@ -51,6 +51,7 @@ function setup(responses) {
       calls.push({ url, ...(options ? { options } : {}) });
       const next = responses.shift();
       if (!next) throw new Error(`unexpected fetch: ${url}`);
+      if (next instanceof Error) throw next;
       return next;
     },
     render: () => calls.push({ url: 'render' }),
@@ -95,13 +96,13 @@ test('GitHub sessions keep token administration after the session check', async 
 
   assert.deepEqual(calls.map(call => call.url), [
     'https://api.example/session',
-    'https://api.example/tokens',
-    'renderTokenTable',
-    'https://api.example/reports?access=authenticated&shareable=1',
     'render',
     'loadPrivateEntries',
     'initReportTagPicker',
     'initReportUpload',
+    'https://api.example/tokens',
+    'renderTokenTable',
+    'https://api.example/reports?access=authenticated&shareable=1',
   ]);
   assert.equal(get('admin-panel').hidden, false);
   assert.equal(get('auth-status').textContent, 'Signed in as owner');
@@ -150,7 +151,9 @@ test('issuance previews selected reports and version policy before sending their
   assert.match(get('token-reports').innerHTML, /&lt;Report A>/);
   await get('token-generate-btn').listeners.click();
   assert.equal(calls.filter(call => call.options?.method === 'POST').length, 0);
-  get('token-reports').selectedOptions = [{ value: 'report-a', textContent: '<Report A> — report-a' }];
+  const option = get('token-reports').innerHTML.match(/<option value="([^"]+)">([^]*?)<\/option>/);
+  assert.equal(option[1], 'report-a');
+  get('token-reports').selectedOptions = [{ value: option[1], textContent: option[2].replaceAll('&lt;', '<') }];
   get('token-lifetime').value = '7';
   await get('token-generate-btn').listeners.click();
   const preview = calls.findIndex(call => call.confirm);
@@ -172,6 +175,55 @@ test('failed scope lookup disables issuance while preserving owner upload workfl
   assert.equal(get('token-generate-btn').disabled, true);
   assert.match(get('token-result').textContent, /Refresh the hub/);
   assert.ok(calls.some(call => call.url === 'initReportUpload'));
+});
+
+test('pending token or selector requests do not block uploads and keep issuance disabled', async () => {
+  for (const selectorPending of [false, true]) {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const f = setup([
+      { ok: true, json: async () => ({ method: 'github', githubHandle: 'owner' }) },
+      ...(selectorPending ? [{ ok: true, json: async () => ({ tokens: [] }) }] : []),
+      pending,
+      ...(!selectorPending ? [{ ok: true, json: async () => ({ reports: [] }) }] : []),
+    ]);
+    let reached;
+    const requested = new Promise(resolve => { reached = resolve; });
+    const fetch = f.context.fetch;
+    f.context.fetch = (url, options) => {
+      const response = fetch(url, options);
+      if (selectorPending ? url.includes('shareable=1') : url.endsWith('/tokens')) reached();
+      return response;
+    };
+    const initialized = f.context.initAdmin();
+    await requested;
+    assert.ok(f.calls.some(call => call.url === 'initReportUpload'));
+    assert.ok(f.calls.some(call => call.url === 'loadPrivateEntries'));
+    assert.equal(f.get('token-generate-btn').disabled, true);
+    release({ ok: true, json: async () => selectorPending ? { reports: [] } : { tokens: [] } });
+    await initialized;
+    assert.equal(f.get('token-generate-btn').disabled, false);
+  }
+});
+
+test('successful issuance stays visible when follow-up list refresh fails', async () => {
+  for (const response of [new Error('Network failed'), { ok: false },
+    { ok: true, json: async () => { throw new Error('Invalid JSON'); } },
+    { ok: true, json: async () => ({ tokens: null }) }]) {
+    const f = setup([
+      { ok: true, json: async () => ({ method: 'github', githubHandle: 'owner' }) },
+      { ok: true, json: async () => ({ tokens: [] }) },
+      { ok: true, json: async () => ({ reports: [{ reportId: 'report-a', title: 'A' }] }) },
+      { ok: true, json: async () => ({ token: 'created-secret', expires: null }) }, response,
+    ]);
+    await f.context.initAdmin();
+    f.get('token-reports').selectedOptions = [{ value: 'report-a', textContent: 'A — report-a' }];
+    await f.get('token-generate-btn').listeners.click();
+    assert.match(f.get('token-result').innerHTML, /created-secret/);
+    assert.equal(f.get('token-result').style.display, '');
+    assert.match(f.calls.find(call => call.alert).alert, /Token created, but the token list could not be refreshed/);
+    assert.equal(f.calls.filter(call => call.options?.method === 'POST').length, 1);
+  }
 });
 
 test('the shell links the recovered interim privacy page without changing its wording', () => {

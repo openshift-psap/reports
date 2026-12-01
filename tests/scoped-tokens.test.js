@@ -27,6 +27,10 @@ function setup() {
     async send(command) {
       calls.push(command);
       const { Key, Prefix, Body, IfMatch, IfNoneMatch } = command.input;
+      if (hooks.send) {
+        const result = await hooks.send(command);
+        if (result !== undefined) return result;
+      }
       if (faults.has(Key || Prefix)) throw new Error('Storage unavailable');
       if (command.name === 'GetObjectCommand') {
         if (!objects.has(Key)) throw missing();
@@ -308,9 +312,70 @@ test('conditional token writes cannot undo a concurrent revocation', async () =>
   assert.equal(records.length, 1); assert.equal(records[0].active, false);
 });
 
-test('CLI GitHub bearer authentication uses the same ownership checks at the direct API', async () => {
+test('legacy replacement inherits its root scope before and after publication adoption', async () => {
+  const f = setup();
+  const root = { id: 'legacy-abcdef1234', author: 'owner', title: 'Root', authenticated: true,
+    category: 'ci', version: 1, isLatest: true, path: 'https://reports.example/private/ci/legacy/index.html' };
+  f.objects.set(`report-meta/authenticated/${root.id}.json`, root);
+  const scope = policy.stableReportId(root);
+  const auth = await f.login((await f.issue([scope])).data.token);
+  const replacement = await f.api('POST', '/reports', { parentId: root.id, title: 'Replacement', category: 'ci',
+    access: 'authenticated', externalUrl: 'https://example.org/report' });
+  assert.equal(replacement.statusCode, 201);
+  const revision = replacement.data.report;
+  assert.notEqual(revision.id, scope);
+  assert.equal(policy.stableReportId(revision), scope);
+  const history = await f.api('GET', '/reports', undefined, auth, { access: 'authenticated', history: '1', reportId: scope });
+  assert.equal(history.data.reports.length, 2);
+  assert.ok(history.data.reports.every(entry => entry.reportId === scope && entry.versionCount === 2));
+  const publication = require('./helpers/publication-fixture').fixture();
+  assert.equal(await publication.service.adopt({ ...root, isLatest: false }, 'owner', 'private/ci/legacy/'), scope);
+  assert.equal(await publication.service.adopt(revision, 'owner', null), scope);
+  const doc = (await publication.store.get(`report-control-v2/${scope}.json`)).value;
+  assert.equal(doc.head, revision.id);
+  assert.deepEqual(Object.keys(doc.revisions).sort(), [root.id, revision.id].sort());
+  assert.equal(policy.stableReportId({ reportId: A, id: B }), A);
+  assert.equal(policy.stableReportId({ id: B }), B);
+});
+
+test('locator GET 403 permits legacy access only after a complete exact-prefix absence proof', async () => {
+  for (const mode of ['absent', 'present', 'listing-error', 'truncated', 'repeated', 'later-page-present', 'out-of-prefix']) {
+    const f = setup();
+    f.objects.set(`report-meta/authenticated/${A}.json`, { id: A, author: 'owner', title: 'Legacy',
+      path: 'https://reports.example/private/ci/legacy/index.html' });
+    const auth = await f.login((await f.issue()).data.token);
+    const key = `report-locators-v2/${A}.json`;
+    let pages = 0;
+    f.hooks.send = command => {
+      if (command.name === 'GetObjectCommand' && command.input.Key === key) {
+        throw Object.assign(new Error('Denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+      }
+      if (command.name === 'ListObjectsV2Command' && command.input.Prefix === key) {
+        pages++;
+        if (mode === 'listing-error') throw new Error('Listing unavailable');
+        if (mode === 'present' || mode === 'later-page-present' && pages === 2) return { Contents: [{ Key: key }] };
+        if (mode === 'out-of-prefix') return { Contents: [{ Key: 'unrelated' }] };
+        if (mode === 'truncated') return { Contents: [], IsTruncated: true };
+        if (mode === 'repeated' || mode === 'later-page-present' || mode === 'absent' && pages === 1) {
+          return { Contents: [{ Key: key + '.backup' }], IsTruncated: true, NextContinuationToken: 'next' };
+        }
+        return { Contents: [] };
+      }
+    };
+    const path = '/private/ci/legacy/index.html';
+    const response = await f.view(path, auth);
+    if (mode === 'absent') { assert.equal(response.uri, path); assert.equal(pages, 2); }
+    else assert.equal(response.status, '403', mode);
+  }
+});
+
+test('CLI bearer authentication permits token listing/revocation but not issuance', async () => {
   const f = setup(); f.report(A); f.report(B, 'other');
-  assert.equal((await f.api('POST', '/tokens', { reportIds: [A] }, 'Bearer github-credential')).statusCode, 201);
-  assert.equal((await f.api('POST', '/tokens', { reportIds: [B] }, 'Bearer github-credential')).statusCode, 403);
+  await f.issue([A]);
+  const listed = await f.api('GET', '/tokens', undefined, 'Bearer github-credential');
+  assert.equal(listed.statusCode, 200);
+  assert.equal((await f.api('DELETE', '/tokens', { prefix: listed.data.tokens[0].revokePrefix }, 'Bearer github-credential')).statusCode, 200);
+  assert.equal((await f.api('POST', '/tokens', { reportIds: [A] }, 'Bearer github-credential')).statusCode, 401);
+  assert.equal((await f.api('POST', '/tokens', { reportIds: [B] }, 'Bearer github-credential')).statusCode, 401);
   assert.equal((await f.api('GET', '/tokens', undefined, 'Bearer psap_rht_viewing-token')).statusCode, 401);
 });

@@ -4,11 +4,11 @@
 const VERSION_POLICY = 'all-published-versions';
 const REPORT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function stableReportId(entry) {
-  if (REPORT_ID.test(entry.reportId)) return entry.reportId;
-  if (REPORT_ID.test(entry.id)) return entry.id;
+  const lineage = entry.reportId || entry.id;
+  if (REPORT_ID.test(lineage)) return lineage;
   // Match publication.adopt's deterministic identity before a legacy report is
   // adopted, so an already-issued grant survives its first V2 replacement.
-  const hash = require('crypto').createHash('sha256').update(`legacy:${entry.id}`).digest('hex');
+  const hash = require('crypto').createHash('sha256').update(`legacy:${lineage}`).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
 }
 function validScope(ids) {

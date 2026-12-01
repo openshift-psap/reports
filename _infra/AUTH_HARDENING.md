@@ -26,8 +26,11 @@
   through trusted private metadata; ambiguous/unknown paths fail closed and
   adopted revisions also require committed publication state. Legacy lookups
   scan metadata; V2 URLs avoid this scan.
+  A locator GET returning 403 requires a complete exact-prefix listing to prove
+  absence; denied existing locators and failed/incomplete listings fail closed.
   Legacy listings expose the same deterministic UUID used by publication
-  adoption, so grants issued before the first V2 replacement retain their scope.
+  adoption, derived from the inherited root identity across legacy replacements,
+  so grants issued before the first V2 replacement retain their scope.
 - Private listing/history responses are filtered server-side and `no-store`.
   Raw auth, membership, metadata, control, and physical-object keys are not
   served through CloudFront. Public listings contain only public metadata.

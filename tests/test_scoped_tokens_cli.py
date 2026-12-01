@@ -12,24 +12,8 @@ spec.loader.exec_module(cli)
 
 
 class ScopedTokensCLI(unittest.TestCase):
-    def test_issue_uses_authorized_api_with_explicit_ids(self):
-        output = io.StringIO()
-        with patch.object(cli.psap_report, "get_token", return_value="github-credential"), \
-                patch.object(cli.psap_report, "request", return_value={
-                    "token": "new-viewing-secret", "reportIds": ["a", "b"], "expires": None,
-                }) as request, contextlib.redirect_stdout(output):
-            cli.main(["generate", "--report-id", "a", "--report-id", "b", "--days", "30", "Review"])
-        args, kwargs = request.call_args
-        self.assertTrue(args[0].endswith("/tokens"))
-        self.assertEqual(args[1], "POST")
-        self.assertEqual(args[2]["reportIds"], ["a", "b"])
-        self.assertEqual(args[2]["lifetimeDays"], 30)
-        self.assertEqual(kwargs["token"], "github-credential")
-        self.assertIn("historical and future versions", output.getvalue())
-        self.assertNotIn("github-credential", output.getvalue())
-
-    def test_missing_scope_and_old_unscoped_commands_never_contact_backend(self):
-        for argv in [["generate"], ["rotate"], ["migrate-hashes"]]:
+    def test_issuance_and_retired_commands_never_contact_backend(self):
+        for argv in [["generate"], ["generate", "--report-id", "a"], ["rotate"], ["migrate-hashes"]]:
             with patch.object(cli.psap_report, "get_token") as login, \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cli.main(argv)
