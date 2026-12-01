@@ -7,6 +7,7 @@ const {
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const crypto = require('crypto');
 const https = require('https');
+const { VERSION_POLICY, stableReportId, validScope, tokenIsActive, tokenSubject, validMaintainers } = require('./token-policy');
 
 const BUCKET = process.env.S3_BUCKET || 'psap-reports';
 const REGION = process.env.S3_REGION || 'us-east-1';
@@ -59,13 +60,6 @@ function tokenPrefix(token, info) {
   return info.prefix || token.substring(0, 20);
 }
 
-function tokenIsActive(info) {
-  if (!info || info.active === false) return false;
-  if (!info.expires) return true;
-  const expiresAt = info.expires.includes('T') ? info.expires : `${info.expires}T23:59:59.999Z`;
-  return Date.now() <= Date.parse(expiresAt);
-}
-
 function expirationTimestamp(lifetimeDays) {
   if (lifetimeDays === 0) return null;
   return new Date(Date.now() + lifetimeDays * 86400 * 1000).toISOString();
@@ -85,7 +79,9 @@ function verifyCookie(signed) {
     method === 'token' ? TOKEN_COOKIE_MAX_AGE : 0;
   if (!(authenticated === 'authenticated' && maxAge > 0 && /^\d+$/.test(issuedAt || '') &&
     Date.now() <= Number(issuedAt) + maxAge * 1000)) return null;
-  return { method, githubHandle: method === 'github' ? githubHandle || null : null,
+  if (method === 'token' && !tokenSubject(githubHandle)) return null;
+  return { method, tokenKey: method === 'token' ? tokenSubject(githubHandle) : null,
+    githubHandle: method === 'github' ? githubHandle?.toLowerCase() || null : null,
     email: method === 'google' ? githubHandle || null : null };
 }
 
@@ -103,9 +99,12 @@ async function getTokens() {
   try {
     const resp = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: 'tokens.json' }));
     const body = await resp.Body.transformToString();
-    return JSON.parse(body);
+    const data = JSON.parse(body);
+    Object.defineProperty(data, 'etag', { value: resp.ETag });
+    return data;
   } catch (e) {
-    return { tokens: {} };
+    if (e.name === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404) return { tokens: {} };
+    throw e;
   }
 }
 
@@ -115,7 +114,17 @@ async function putTokens(data) {
     Key: 'tokens.json',
     Body: JSON.stringify(data, null, 2),
     ContentType: 'application/json',
+    ...(data.etag ? { IfMatch: data.etag } : { IfNoneMatch: '*' }),
   }));
+}
+
+async function isMaintainer(principal) {
+  if (!principal.githubHandle) return false;
+  try {
+    const data = require('./maintainers.json');
+    return validMaintainers(data) &&
+      data.users.some(user => user.toLowerCase() === principal.githubHandle.toLowerCase());
+  } catch (_) { return false; }
 }
 
 function corsHeaders(origin) {
@@ -200,9 +209,9 @@ async function listLegacyReports(access, includeSuperseded = false) {
     continuationToken = page.NextContinuationToken;
   } while (continuationToken);
   const counts = new Map();
-  entries.forEach(entry => { const id = entry.reportId || entry.id; counts.set(id, (counts.get(id) || 0) + 1); });
+  entries.forEach(entry => { const id = stableReportId(entry); counts.set(id, (counts.get(id) || 0) + 1); });
   return entries.filter(entry => includeSuperseded || entry.isLatest !== false)
-    .map(entry => ({ ...entry, reportId: entry.reportId || entry.id, version: entry.version || 1, versionCount: counts.get(entry.reportId || entry.id) || 1 }))
+    .map(entry => ({ ...entry, reportId: stableReportId(entry), version: entry.version || 1, versionCount: counts.get(stableReportId(entry)) || 1 }))
     .sort((a, b) => String(b.submittedAt || b.date).localeCompare(String(a.submittedAt || a.date)));
 }
 
@@ -376,9 +385,15 @@ async function handle(event) {
     return response(200, { reports }, origin);
   }
 
-  if (!authenticated && (isReportsPath || reportMatch || isUploadsPath)) authenticated = await cliPrincipal(requestHeaders);
+  if (!authenticated && (isReportsPath || reportMatch || isUploadsPath || path.endsWith('/tokens'))) authenticated = await cliPrincipal(requestHeaders);
   if (!authenticated) {
     return response(401, { error: 'Not authenticated' }, origin);
+  }
+
+  if (authenticated.method === 'token') {
+    const info = (await getTokens()).tokens?.[authenticated.tokenKey];
+    if (!tokenIsActive(info)) return response(401, { error: 'Invalid or revoked access token' }, origin);
+    authenticated.reportIds = info.reportIds;
   }
 
   const isTokensPath = path.endsWith('/tokens');
@@ -409,10 +424,11 @@ async function handle(event) {
   // Session identity is separate from token administration for read-only users.
   if (method === 'GET' && path.endsWith('/session')) {
     return response(200, { method: authenticated.method, githubHandle: authenticated.githubHandle,
-      email: authenticated.email || null, viewOnly: authenticated.method === 'google' }, origin);
+      email: authenticated.email || null, viewOnly: ['google', 'token'].includes(authenticated.method),
+      canIssueTokens: !!authenticated.githubHandle, maintainer: await isMaintainer(authenticated) }, origin);
   }
-  if (authenticated.method === 'google' && !(method === 'GET' && isReportsPath)) {
-    return response(403, { error: 'Google sign-in provides view-only report access' }, origin);
+  if (['google', 'token'].includes(authenticated.method) && !(method === 'GET' && isReportsPath)) {
+    return response(403, { error: 'This sign-in provides view-only report access' }, origin);
   }
 
   // GET /reports?access=authenticated — list private report metadata.
@@ -421,6 +437,12 @@ async function handle(event) {
     const access = query.access;
     if (access !== 'authenticated') return response(400, { error: 'access must be authenticated' }, origin);
     let reports = await listReports(access, query.history === '1');
+    if (authenticated.method === 'token') reports = reports.filter(entry => authenticated.reportIds.includes(entry.reportId || entry.id));
+    if (query.shareable === '1') {
+      if (!authenticated.githubHandle) return response(403, { error: 'Issuer sign-in required' }, origin);
+      const maintainer = await isMaintainer(authenticated);
+      reports = reports.filter(entry => maintainer || String(entry.author).toLowerCase() === authenticated.githubHandle);
+    }
     if (query.reportId) reports = reports.filter(entry => entry.reportId === query.reportId);
     return response(200, { reports }, origin);
   }
@@ -596,8 +618,10 @@ async function handle(event) {
 
   // GET /tokens — list tokens (redacted)
   if (method === 'GET' && isTokensPath) {
+    if (!authenticated.githubHandle) return response(403, { error: 'Issuer sign-in required' }, origin);
+    const maintainer = await isMaintainer(authenticated);
     const data = await getTokens();
-    const redacted = Object.entries(data.tokens).map(([token, info]) => ({
+    const redacted = Object.entries(data.tokens).filter(([, info]) => maintainer || info.issuer === authenticated.githubHandle).map(([token, info]) => ({
       id: tokenPrefix(token, info) + '...',
       revokePrefix: tokenPrefix(token, info),
       group: info.group || 'everyone',
@@ -605,14 +629,26 @@ async function handle(event) {
       created: info.created || '',
       expires: info.expires || null,
       active: tokenIsActive(info),
+      revoked: info.active === false,
+      reportIds: validScope(info.reportIds) ? info.reportIds : [],
+      versionPolicy: info.versionPolicy || null,
+      issuer: info.issuer || null,
     }));
     return response(200, { tokens: redacted, githubHandle: authenticated.githubHandle }, origin);
   }
 
   // POST /tokens — create token
   if (method === 'POST' && isTokensPath) {
+    if (!authenticated.githubHandle) return response(403, { error: 'Issuer sign-in required' }, origin);
     let body = {};
     try { body = JSON.parse(event.body || '{}'); } catch (e) {}
+    if (!validScope(body?.reportIds)) return response(400, { error: 'Select 1–100 distinct report IDs' }, origin);
+    const maintainer = await isMaintainer(authenticated);
+    const reports = await listReports('authenticated');
+    if (!body.reportIds.every(id => reports.some(entry => (entry.reportId || entry.id) === id &&
+        (maintainer || String(entry.author).toLowerCase() === authenticated.githubHandle)))) {
+      return response(403, { error: 'One or more reports cannot be shared by this account' }, origin);
+    }
     const group = body.group || 'everyone';
     const note = body.note || `${group} access`;
     const lifetimeDays = body.lifetimeDays === undefined ? 7 : Number(body.lifetimeDays);
@@ -629,14 +665,21 @@ async function handle(event) {
       note,
       expires: expirationTimestamp(lifetimeDays),
       active: true,
+      scopeVersion: 1,
+      reportIds: body.reportIds,
+      versionPolicy: VERSION_POLICY,
+      issuer: authenticated.githubHandle,
     };
     await putTokens(data);
+    console.log(JSON.stringify({ event: 'token_issued', issuer: authenticated.githubHandle, reportIds: body.reportIds, versionPolicy: VERSION_POLICY }));
 
-    return response(201, { token, group, note, expires: expirationTimestamp(lifetimeDays) }, origin);
+    return response(201, { token, group, note, reportIds: body.reportIds, versionPolicy: VERSION_POLICY, expires: data.tokens[tokenDigest(token)].expires }, origin);
   }
 
   // DELETE /tokens — revoke token by prefix
   if (method === 'DELETE' && isTokensPath) {
+    if (!authenticated.githubHandle) return response(403, { error: 'Issuer sign-in required' }, origin);
+    const maintainer = await isMaintainer(authenticated);
     let body = {};
     try { body = JSON.parse(event.body || '{}'); } catch (e) {}
     // Accept the old UI's display suffix during rolling frontend updates.
@@ -644,11 +687,13 @@ async function handle(event) {
     if (!prefix) return response(400, { error: 'Missing prefix' }, origin);
 
     const data = await getTokens();
-    const matches = Object.entries(data.tokens).filter(([token, info]) => tokenPrefix(token, info) === prefix && tokenIsActive(info));
+    const matches = Object.entries(data.tokens).filter(([token, info]) => tokenPrefix(token, info) === prefix && info.active !== false &&
+      (maintainer || info.issuer === authenticated.githubHandle));
     if (matches.length === 0) return response(404, { error: 'No matching active tokens' }, origin);
     if (matches.length > 1) return response(409, { error: 'Token prefix is ambiguous; contact the report hub administrator' }, origin);
     matches[0][1].active = false;
     await putTokens(data);
+    console.log(JSON.stringify({ event: 'token_revoked', actor: authenticated.githubHandle, reportIds: matches[0][1].reportIds || [] }));
     return response(200, { revoked: 1 }, origin);
   }
 

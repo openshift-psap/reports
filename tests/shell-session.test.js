@@ -23,6 +23,7 @@ class Element {
     this.href = '';
     this.disabled = false;
     this.listeners = {};
+    this.selectedOptions = [];
   }
   addEventListener(name, fn) { this.listeners[name] = fn; }
   scrollIntoView() {}
@@ -42,9 +43,12 @@ function setup(responses) {
     window: { location: { search: '' } },
     TOKEN_API: 'https://api.example',
     URLSearchParams,
+    escHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     requestAnimationFrame: fn => fn(),
-    fetch: async url => {
-      calls.push({ url });
+    alert: message => calls.push({ alert: message }),
+    confirm: message => { calls.push({ confirm: message }); return true; },
+    fetch: async (url, options) => {
+      calls.push({ url, ...(options ? { options } : {}) });
       const next = responses.shift();
       if (!next) throw new Error(`unexpected fetch: ${url}`);
       return next;
@@ -84,6 +88,7 @@ test('GitHub sessions keep token administration after the session check', async 
   const { context, get, calls } = setup([
     { ok: true, json: async () => ({ method: 'github', email: null, githubHandle: 'owner', viewOnly: false }) },
     { ok: true, json: async () => ({ tokens: [{ id: 'psap_rht_abc...', group: 'everyone' }] }) },
+    { ok: true, json: async () => ({ reports: [{ reportId: 'report-a', title: 'Report A' }] }) },
   ]);
 
   await context.initAdmin();
@@ -92,6 +97,7 @@ test('GitHub sessions keep token administration after the session check', async 
     'https://api.example/session',
     'https://api.example/tokens',
     'renderTokenTable',
+    'https://api.example/reports?access=authenticated&shareable=1',
     'render',
     'loadPrivateEntries',
     'initReportTagPicker',
@@ -108,19 +114,17 @@ test('GitHub sessions keep token administration after the session check', async 
   ]);
 });
 
-test('access-token sessions retain their existing limited shell behavior', async () => {
+test('scoped token sessions expose only report viewing and never fetch token administration', async () => {
   const { context, get, calls } = setup([
-    { ok: true, json: async () => ({ method: 'token', email: null, githubHandle: null, viewOnly: false }) },
-    { ok: true, json: async () => ({ tokens: [] }) },
+    { ok: true, json: async () => ({ method: 'token', email: null, githubHandle: null, viewOnly: true }) },
   ]);
 
   await context.initAdmin();
 
-  assert.equal(get('auth-status').textContent, 'Signed in with access token');
-  assert.equal(get('report-upload-form').hidden, true);
-  assert.equal(get('report-oauth-required').hidden, false);
-  assert.equal(get('report-author').placeholder, 'GitHub sign-in required to submit');
-  assert.equal(calls.filter(call => call.url.endsWith('/tokens')).length, 1);
+  assert.equal(get('auth-status').textContent, 'Signed in with scoped access token (view only)');
+  assert.equal(get('admin-panel').hidden, true);
+  assert.equal(get('token-generate-btn').listeners.click, undefined);
+  assert.equal(calls.filter(call => call.url.endsWith('/tokens')).length, 0);
 });
 
 test('a failed session check still leaves the shell unauthenticated', async () => {
@@ -128,10 +132,46 @@ test('a failed session check still leaves the shell unauthenticated', async () =
 
   await context.initAdmin();
 
-  assert.deepEqual(calls, [{ url: 'https://api.example/session' }]);
+  assert.deepEqual(calls.map(call => call.url), ['https://api.example/session']);
   assert.equal(vm.runInContext('isAuthenticated', context), false);
   assert.equal(get('admin-panel').hidden, true);
   assert.equal(get('signin-link').hidden, false);
+});
+
+test('issuance previews selected reports and version policy before sending their IDs', async () => {
+  const { context, get, calls } = setup([
+    { ok: true, json: async () => ({ method: 'github', githubHandle: 'owner' }) },
+    { ok: true, json: async () => ({ tokens: [] }) },
+    { ok: true, json: async () => ({ reports: [{ reportId: 'report-a', title: '<Report A>' }] }) },
+    { ok: true, json: async () => ({ token: 'test-secret', expires: null }) },
+    { ok: true, json: async () => ({ tokens: [] }) },
+  ]);
+  await context.initAdmin();
+  assert.match(get('token-reports').innerHTML, /&lt;Report A>/);
+  await get('token-generate-btn').listeners.click();
+  assert.equal(calls.filter(call => call.options?.method === 'POST').length, 0);
+  get('token-reports').selectedOptions = [{ value: 'report-a', textContent: '<Report A> — report-a' }];
+  get('token-lifetime').value = '7';
+  await get('token-generate-btn').listeners.click();
+  const preview = calls.findIndex(call => call.confirm);
+  const post = calls.findIndex(call => call.options?.method === 'POST');
+  assert.ok(preview >= 0 && preview < post);
+  assert.match(calls[preview].confirm, /<Report A> — report-a/);
+  assert.match(calls[preview].confirm, /all published historical and future versions/);
+  assert.deepEqual(JSON.parse(calls[post].options.body).reportIds, ['report-a']);
+  assert.match(get('token-result').innerHTML, /test-secret/);
+});
+
+test('failed scope lookup disables issuance while preserving owner upload workflows', async () => {
+  const { context, get, calls } = setup([
+    { ok: true, json: async () => ({ method: 'github', githubHandle: 'owner' }) },
+    { ok: true, json: async () => ({ tokens: [] }) },
+    { ok: false },
+  ]);
+  await context.initAdmin();
+  assert.equal(get('token-generate-btn').disabled, true);
+  assert.match(get('token-result').textContent, /Refresh the hub/);
+  assert.ok(calls.some(call => call.url === 'initReportUpload'));
 });
 
 test('the shell links the recovered interim privacy page without changing its wording', () => {

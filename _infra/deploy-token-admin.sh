@@ -12,6 +12,7 @@ ORIGIN_ID="psap-reports-token-admin-api"
 : "${COOKIE_SECRET:?Set COOKIE_SECRET to the persistent auth cookie secret}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+node "$SCRIPT_DIR/validate-maintainers.js" "$SCRIPT_DIR/maintainers.json"
 LAMBDA_DIR="$SCRIPT_DIR/lambda-token-admin"
 S3_BUCKET=$(python3 -c "import json; print(json.load(open('_generator/s3_config.json'))['bucket'])")
 S3_REGION=$(python3 -c "import json; print(json.load(open('_generator/s3_config.json'))['region'])")
@@ -36,7 +37,9 @@ aws s3api put-bucket-cors --bucket "$S3_BUCKET" --cors-configuration "file://$WO
 
 echo "=== Package token-admin Lambda ==="
 cp "$LAMBDA_DIR/"*.js "$LAMBDA_DIR/package.json" "$LAMBDA_DIR/package-lock.json" "$WORK_DIR/"
-(cd "$WORK_DIR" && npm ci --omit=dev --ignore-scripts && zip -qr function.zip ./*.js node_modules)
+cp "$SCRIPT_DIR/token-policy.js" "$WORK_DIR/"
+cp "$SCRIPT_DIR/maintainers.json" "$WORK_DIR/"
+(cd "$WORK_DIR" && npm ci --omit=dev --ignore-scripts && zip -qr function.zip ./*.js maintainers.json node_modules)
 
 echo "=== Create or update IAM role ==="
 ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${ROLE_NAME}"

@@ -23,7 +23,7 @@ function setup(responses) {
 
 test('UI uses actionable prefix and refreshes the revoked token after successful DELETE', async () => {
   const token = { id: 'synthetic...', revokePrefix: 'synthetic', active: true, expires: '2099-01-01', group: '', note: '', created: '' };
-  const f = setup([{ ok: true }, { ok: true, json: async () => ({ tokens: [{ ...token, active: false }] }) }]);
+  const f = setup([{ ok: true }, { ok: true, json: async () => ({ tokens: [{ ...token, active: false, revoked: true }] }) }]);
   f.context.renderTokenTable([token]);
   assert.match(f.tbody.innerHTML, /revokeToken\('synthetic'\)/);
   await f.context.revokeToken(token.revokePrefix);

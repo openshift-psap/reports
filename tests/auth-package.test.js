@@ -60,6 +60,7 @@ test('auth package rendering uses JSON-safe JavaScript literals for every config
           GetObjectCommand: class {},
         };
       }
+      if (name === './token-policy') return require('../_infra/token-policy');
       return require(name);
     },
   };
@@ -111,6 +112,7 @@ function evaluateConfig(source) {
           GetObjectCommand: class {},
         };
       }
+      if (name === './token-policy') return require('../_infra/token-policy');
       return require(name);
     },
   };

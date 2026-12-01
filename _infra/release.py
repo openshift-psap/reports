@@ -120,6 +120,10 @@ class Release:
         self.record('preflight', previousMode=self.old_mode or 'legacy')
 
     def package(self):
+        checked = subprocess.run(['node', str(ROOT / '_infra/validate-maintainers.js'),
+                                  str(ROOT / '_infra/maintainers.json')], capture_output=True, text=True)
+        if checked.returncode:
+            raise ReleaseError('Invalid maintainer configuration; refusing backend deployment')
         artifacts = {}
         for name in ('lambda-token-admin', 'lambda-auth'):
             source = ROOT / '_infra' / name
@@ -129,6 +133,9 @@ class Release:
                 raise ReleaseError('Locked Lambda dependency installation failed')
             path = self.work / (name + '.zip')
             with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.write(ROOT / '_infra/token-policy.js', 'token-policy.js')
+                if name == 'lambda-token-admin':
+                    archive.write(ROOT / '_infra/maintainers.json', 'maintainers.json')
                 for item in sorted(source.rglob('*')):
                     if not item.is_file() or not (item.suffix == '.js' and item.parent == source or 'node_modules' in item.parts):
                         continue

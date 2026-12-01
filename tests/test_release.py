@@ -129,6 +129,8 @@ class ReleaseTests(unittest.TestCase):
             (api / 'index.js').write_text('exports.handler = async () => {};')
             (api / 'reconcile.js').write_text('exports.handler = async () => {};')
             (auth / 'index.js').write_bytes((ROOT / '_infra/lambda-auth/index.js').read_bytes())
+            (root / '_infra/token-policy.js').write_bytes((ROOT / '_infra/token-policy.js').read_bytes())
+            (root / '_infra/maintainers.json').write_bytes((ROOT / '_infra/maintainers.json').read_bytes())
             (root / '_infra/render-auth-config.py').write_bytes((ROOT / '_infra/render-auth-config.py').read_bytes())
             r = Release('production', work, 'a'*40)
             r.secret = {'GITHUB_CLIENT_ID': 'client', 'GITHUB_CLIENT_SECRET': 'secret-marker',
@@ -138,9 +140,13 @@ class ReleaseTests(unittest.TestCase):
                 r.package()
             with zipfile.ZipFile(r.edge_zip) as z:
                 self.assertIn(b'secret-marker', z.read('index.js'))
+                self.assertIn('token-policy.js', z.namelist())
+                self.assertNotIn('maintainers.json', z.namelist())
             with zipfile.ZipFile(r.api_zip) as z:
                 self.assertNotIn(b'secret-marker', b''.join(z.read(name) for name in z.namelist()))
                 self.assertIn('reconcile.js', z.namelist())
+                self.assertEqual(json.loads(z.read('maintainers.json')), json.loads((ROOT / '_infra/maintainers.json').read_text()))
+                self.assertIn('token-policy.js', z.namelist())
             self.assertEqual(r.aws.call_count, 1)
             self.assertIn(str(r.api_zip), r.aws.call_args.args)
             self.assertNotIn(str(r.edge_zip), r.aws.call_args.args)

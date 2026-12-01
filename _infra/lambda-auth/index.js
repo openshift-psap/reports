@@ -5,6 +5,7 @@ const https = require('https');
 const querystring = require('querystring');
 const { OAuth2Client } = require('google-auth-library');
 const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { stableReportId, tokenIsActive, tokenSubject } = require('./token-policy');
 
 const CONFIG = {
   clientId: '__GITHUB_CLIENT_ID__',
@@ -67,12 +68,6 @@ function tokenDigest(token) {
   return `sha256:${crypto.createHash('sha256').update(token).digest('hex')}`;
 }
 
-function tokenIsActive(entry) {
-  if (!entry || entry.active === false || !entry.expires) return entry && entry.active !== false;
-  const expiresAt = entry.expires.includes('T') ? entry.expires : `${entry.expires}T23:59:59.999Z`;
-  return Date.now() <= Date.parse(expiresAt);
-}
-
 async function getTokens() {
   if (CACHE.tokens && Date.now() - CACHE.tokensAt < CACHE_TTL) return CACHE.tokens;
   const data = await fetchS3Json('tokens.json');
@@ -117,7 +112,57 @@ function verifyCookie(signed) {
     method === 'token' ? CONFIG.tokenCookieMaxAge : 0;
   if (authenticated !== 'authenticated' || !maxAge || !/^\d+$/.test(issuedAt || '')) return null;
   if (Date.now() > Number(issuedAt) + maxAge * 1000) return null;
-  return { method, githubHandle: method === 'github' ? githubHandle || null : null };
+  if (method === 'token' && !tokenSubject(githubHandle)) return null;
+  return { method, tokenKey: method === 'token' ? tokenSubject(githubHandle) : null,
+    githubHandle: method === 'github' ? githubHandle || null : null };
+}
+
+async function currentPrincipal(headers) {
+  const cookie = parseCookies(headers)[CONFIG.cookieName];
+  const principal = cookie && verifyCookie(cookie);
+  if (!principal || principal.method !== 'token') return principal;
+  const info = (await getTokens()).tokens?.[principal.tokenKey];
+  return tokenIsActive(info) ? { ...principal, reportIds: info.reportIds } : null;
+}
+
+// Legacy URLs do not contain report IDs. Resolve against trusted metadata,
+// never against a caller-supplied path or a prefix embedded in a token.
+async function legacyReportId(uri) {
+  const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
+  const matches = new Set();
+  const seen = new Set();
+  let continuation;
+  do {
+    const page = await s3.send(new ListObjectsV2Command({ Bucket: CONFIG.s3Bucket,
+      Prefix: 'report-meta/authenticated/', ContinuationToken: continuation }));
+    const entries = await Promise.all((page.Contents || []).filter(item => item.Key.endsWith('.json'))
+      .map(item => fetchS3Json(item.Key)));
+    for (const entry of entries) {
+      if (!entry) throw new Error('Metadata unavailable');
+      if (entry.externalUrl) continue;
+      const path = new URL(entry.path).pathname;
+      const prefix = entry.baseKey ? `/${entry.baseKey}/` : path.slice(0, path.lastIndexOf('/') + 1);
+      if (!prefix.startsWith('/private/') || prefix.split('/').filter(Boolean).length < 3 || !uri.startsWith(prefix)) continue;
+      // Adopted revisions use the publication control record for deletion state.
+      let locator;
+      try {
+        const result = await s3.send(new GetObjectCommand({ Bucket: CONFIG.s3Bucket, Key: `report-locators-v2/${entry.id}.json` }));
+        locator = JSON.parse(await result.Body.transformToString());
+      } catch (error) {
+        if (error.name !== 'NoSuchKey' && error.$metadata?.httpStatusCode !== 404) throw error;
+      }
+      if (locator) {
+        const doc = await fetchS3Json(`report-control-v2/${locator.reportId}.json`);
+        if (!doc || doc.revisions?.[entry.id]?.state !== 'COMMITTED') throw new Error('Report unavailable');
+        matches.add(doc.id);
+      } else matches.add(stableReportId(entry));
+    }
+    continuation = page.NextContinuationToken;
+    if (page.IsTruncated && !continuation) throw new Error('Incomplete metadata');
+    if (continuation && seen.has(continuation)) throw new Error('Repeated metadata page');
+    seen.add(continuation);
+  } while (continuation);
+  return matches.size === 1 ? [...matches][0] : null;
 }
 
 function parseCookies(headers) {
@@ -134,7 +179,7 @@ function parseCookies(headers) {
 function setAuthCookie(redirectTo, method, githubHandle) {
   const maxAge = method === 'github' || method === 'google' ? CONFIG.githubCookieMaxAge : CONFIG.tokenCookieMaxAge;
   const expires = new Date(Date.now() + maxAge * 1000).toUTCString();
-  const subject = ['github', 'google'].includes(method) && githubHandle ? `:${githubHandle.toLowerCase()}` : '';
+  const subject = githubHandle ? `:${githubHandle.toLowerCase()}` : '';
   const cookieValue = signCookie(`authenticated:${method}:${Date.now()}${subject}`);
   return {
     status: '302',
@@ -292,8 +337,9 @@ exports.handler = async (event) => {
   try { decoded = decodeURIComponent(uri); }
   catch (_) { return { status: '400', body: 'Invalid path' }; }
   if (/%[0-9a-f]{2}/i.test(decoded)) return { status: '400', body: 'Ambiguous path encoding' };
-  const forbidden = /^\/(report-objects-v2|report-control-v2|report-locators-v2|report-reconciliation-v2|report-submissions|uploads)(\/|$)/;
+  const forbidden = /^\/(report-objects-v2|report-control-v2|report-locators-v2|report-reconciliation-v2|report-submissions|report-meta|uploads|tokens\.json|allowlist\.json|maintainers\.json)(\/|$)/;
   const normalized = require('path').posix.normalize(decoded.replace(/\\/g, '/'));
+  if (decoded !== normalized || decoded.includes('\\') || /%2f|%5c/i.test(uri)) return { status: '400', body: 'Invalid path' };
   if (forbidden.test(decoded) || forbidden.test(normalized)) return { status: '403', headers: {
     'cache-control': [{ key: 'Cache-Control', value: 'no-store' }],
   }, body: 'Not a report path.' };
@@ -305,8 +351,9 @@ exports.handler = async (event) => {
     const [, access, reportId, revisionId, relative] = match;
     if (relative.split('/').some(part => !part || part === '.' || part === '..')) return deny('400', 'Invalid report path');
     if (access === 'private') {
-      const cookie = parseCookies(headers)[CONFIG.cookieName];
-      if (!cookie || !verifyCookie(cookie)) return loginPage(uri + (request.querystring ? '?' + request.querystring : ''));
+      const principal = await currentPrincipal(headers);
+      if (!principal) return loginPage(uri + (request.querystring ? '?' + request.querystring : ''));
+      if (principal.method === 'token' && !principal.reportIds.includes(reportId)) return deny('404', 'Report not found');
     }
     try {
       const result = await s3.send(new GetObjectCommand({ Bucket: CONFIG.s3Bucket, Key: `report-control-v2/${reportId}.json` }));
@@ -425,16 +472,25 @@ exports.handler = async (event) => {
 
     if (tokenIsActive(entry)) {
       console.log(JSON.stringify({ event: 'token_auth', group: entry.group || 'everyone', path: returnPath }));
-      return setAuthCookie(returnPath, 'token');
+      return setAuthCookie(returnPath, 'token', `v1-${tokenDigest(submittedToken).slice(7)}`);
     }
     return loginPage(returnPath, 'Invalid or revoked access token. Reach out to <strong>#forum-psap</strong> on Slack for a valid token.');
   }
 
   // Check existing auth cookie
-  const cookies = parseCookies(headers);
-  const authCookie = cookies[CONFIG.cookieName];
-  const principal = authCookie && verifyCookie(authCookie);
+  const principal = await currentPrincipal(headers);
   if (principal) {
+    if (principal.method === 'token') {
+      const deny = () => ({ status: '403', headers: { 'cache-control': [{ key: 'Cache-Control', value: 'no-store' }] }, body: 'Report access denied.' });
+      if (!['GET', 'HEAD'].includes(request.method)) return deny();
+      if (['/admin/index.html', '/_admin-api/session', '/_admin-api/reports'].includes(uri)) return request;
+      if (!uri.startsWith('/private/')) return deny();
+      try {
+        const id = await legacyReportId(decoded);
+        if (id && principal.reportIds.includes(id)) return request;
+      } catch (_) { return deny(); }
+      return deny();
+    }
     if (principal.method === 'google') {
       // Do not expose origin auth data or submission objects to Google readers.
       const readable = ['GET', 'HEAD'].includes(request.method) &&

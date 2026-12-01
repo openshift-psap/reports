@@ -8,6 +8,7 @@ const { fixture } = require('./helpers/publication-fixture');
 const { controlKey } = require('../_infra/lambda-token-admin/publication');
 
 function gate(f) {
+  const digest = 'a'.repeat(64);
   const context = { exports: {}, URL, Buffer, console: { log() {} }, require(name) {
     if (name === 'google-auth-library') return { OAuth2Client: class {} };
     if (name === '@aws-sdk/client-s3') return {
@@ -18,11 +19,12 @@ function gate(f) {
         return { Body: { transformToString: async () => JSON.stringify(object.value) } };
       } },
     };
+    if (name === './token-policy') return require('../_infra/token-policy');
     return require(name);
   } };
   vm.runInNewContext(fs.readFileSync('_infra/lambda-auth/index.js', 'utf8').replaceAll('__COOKIE_SECRET__', 'test-secret'), context);
   return (uri, method = 'GET', identity, querystring = '') => {
-    const value = `authenticated:${identity}:${Date.now()}:owner`;
+    const value = `authenticated:${identity}:${Date.now()}:${identity === 'token' ? 'v1-' + digest : 'owner'}`;
     const cookie = `${value}.${crypto.createHmac('sha256', 'test-secret').update(value).digest('base64url')}`;
     return context.exports.handler({ Records: [{ cf: { request: { uri, method, querystring, headers: identity ? { cookie: [{ value: `psap_auth=${cookie}` }] } : {} } } }] });
   };
@@ -44,6 +46,9 @@ test('viewer gate denies every partial-copy state and serves only committed mani
     assert.equal((await call(route, 'GET', 'github')).status, '404');
     f.hooks.afterCopy = async () => assert.equal((await call(route, 'GET', 'github')).status, '404');
     await f.service.complete(plan.id, 'owner');
+    await f.store.put('tokens.json', { tokens: { ['sha256:' + 'a'.repeat(64)]: {
+      active: true, scopeVersion: 1, versionPolicy: 'all-published-versions', reportIds: [plan.id], expires: null,
+    } } });
     for (const identity of ['github', 'google', 'token']) {
       assert.match((await call(route, 'GET', identity)).uri, /^\/report-objects-v2\//);
       assert.match((await call(route, 'HEAD', identity)).uri, /^\/report-objects-v2\//);

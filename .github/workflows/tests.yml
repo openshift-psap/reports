@@ -24,6 +24,9 @@ jobs:
       - name: Run API and form regression tests
         run: node --test tests/*.test.js
 
+      - name: Validate repository-managed maintainer membership
+        run: node _infra/validate-maintainers.js
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
