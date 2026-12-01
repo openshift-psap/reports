@@ -30,6 +30,7 @@ trap "rm -rf $WORK_DIR" EXIT
 echo ""
 echo "=== Step 1: Package Lambda ==="
 cp "$LAMBDA_DIR/index.js" "$LAMBDA_DIR/package.json" "$LAMBDA_DIR/package-lock.json" "$WORK_DIR/"
+cp "$SCRIPT_DIR/token-policy.js" "$WORK_DIR/"
 S3_BUCKET=$(python3 -c "import json; print(json.load(open('_generator/s3_config.json'))['bucket'])")
 S3_REGION=$(python3 -c "import json; print(json.load(open('_generator/s3_config.json'))['region'])")
 CANONICAL_DOMAIN="${CANONICAL_DOMAIN:-$(python3 -c "import json; print(json.load(open('_generator/s3_config.json'))['cloudfront_domain'])")}"
@@ -43,7 +44,7 @@ if [[ -n "$GOOGLE_CLIENT_ID" ]]; then
 else
     echo "Google view-only sign-in disabled; set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to enable."
 fi
-(cd "$WORK_DIR" && npm ci --omit=dev --ignore-scripts && zip -qr function.zip index.js node_modules)
+(cd "$WORK_DIR" && npm ci --omit=dev --ignore-scripts && zip -qr function.zip ./*.js node_modules)
 echo "Packaged to $WORK_DIR/function.zip"
 
 echo ""
@@ -83,6 +84,7 @@ aws iam put-role-policy \
 
 echo ""
 echo "=== Step 3: Create/Update Lambda Function ==="
+aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name psap-reports-legacy-scope-read --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":[\"arn:aws:s3:::$S3_BUCKET/report-meta/authenticated/*\",\"arn:aws:s3:::$S3_BUCKET/report-locators-v2/*\",\"arn:aws:s3:::$S3_BUCKET/report-control-v2/*\"]},{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::$S3_BUCKET\",\"Condition\":{\"StringLike\":{\"s3:prefix\":[\"report-meta/authenticated/*\",\"report-locators-v2/*\"]}}}]}"
 if aws lambda get-function --function-name "$FUNCTION_NAME" --region "$REGION" &>/dev/null; then
     aws lambda update-function-code \
         --function-name "$FUNCTION_NAME" \

@@ -20,22 +20,35 @@ Open a private report, or select **Sign in / Manage reports** from the index hea
 2. **Google sign-in (view only)** — Red Hat employees with a verified `redhat.com` Google Workspace account can browse private reports but cannot submit reports or manage access tokens.
 3. **Access token** — paste a token beginning with `psap_rht_` that was shared with you through an approved private channel.
 
-GitHub and Google sign-in create a secure browser session valid for one day; a token sign-in session is valid for seven days.
+GitHub and Google sign-in create a secure browser session valid for one day; a token sign-in session lasts at most seven days and remains subject to the token's expiry, revocation, and report scope.
 
 If you need access, contact **#forum-psap** on Slack.
 
 ## Create and revoke access tokens
 
-PSAP members signed in with GitHub or an access token can use the protected admin page to manage tokens. Google view-only sessions cannot manage tokens.
+Sign in with GitHub to issue tokens for reports you own. Configured maintainers can issue tokens for any internal report and manage all tokens. Other issuers can list and revoke only their own tokens. Google and access-token sessions are view-only and cannot manage tokens.
 
 1. Open <https://reports.psap.aws.rhperfscale.org/admin/index.html> and sign in.
 2. Enter a **Group** (for example, `engineering`) and a descriptive **Note**.
 3. Choose a token lifetime: **7 days** (default), 30 days, 90 days, one year, or **Long-lived**.
-4. Select **Generate Token**.
+4. Select one or more reports, then **Generate Token**. Review the selected titles and IDs in the confirmation before issuing.
 5. Copy the full token immediately and share it only through an approved private channel. The full value is shown once; the service stores only a SHA-256 digest.
 6. To revoke a token, select **Revoke** next to its displayed prefix.
 
-An expired or revoked token prevents future sign-ins with it. Browser sessions created before expiry or revocation remain valid until their seven-day expiry.
+Tokens grant read-only access to the selected reports, including their HTML, relative links, assets, downloads, and version-history metadata. Scope uses stable report IDs and covers **all published historical and future versions**. Replacing a bundle preserves access; a link to a different internal report requires separate authorization. Public reports remain public, and externally hosted links retain the destination's own access rules.
+
+Scope is immutable: issue a replacement token to change the selected reports, then revoke the old one. Expiry applies to existing sessions on their next protected request. Revocation applies immediately at the API and within 60 seconds at the CloudFront edge; signing in again does not bypass revocation. Previously downloaded content cannot be recalled.
+
+Old unscoped tokens and old token-session cookies are no longer accepted. Request a new scoped token if prompted to sign in again. The token table shows report IDs, version policy, expiry, and status without exposing the full secret.
+
+Issue tokens through the hub UI, which shows the report selection and version policy before issuance. For command-line listing and revocation, `_generator/tokens.py` reuses the report CLI's GitHub Device Flow credential and enforces the same backend permissions (CLI authentication requires organization membership):
+
+```bash
+python3 _generator/tokens.py list
+python3 _generator/tokens.py revoke <displayed-prefix>
+```
+
+CLI issuance is not supported. The utility no longer writes token records directly to S3; `generate`, `rotate`, and `migrate-hashes` are retired. Issue an explicitly scoped replacement through the UI and revoke the prior token instead.
 
 ## Submit a report
 

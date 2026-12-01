@@ -98,6 +98,7 @@ function loadAuth({ enableGoogle = true } = {}) {
           GetObjectCommand: class {},
         };
       }
+      if (name === './token-policy') return require('../_infra/token-policy');
       return require(name);
     },
   };
@@ -362,6 +363,7 @@ function loadTokenAdmin() {
     require(name) {
       if (name === '@aws-sdk/client-s3') return commands;
       if (name === '@aws-sdk/s3-request-presigner') return { getSignedUrl: async () => 'https://upload.example/' };
+      if (name === './token-policy') return require('../_infra/token-policy');
       return require(name);
     },
   };
@@ -387,18 +389,18 @@ test('token admin session separates view-only identity from token administration
   assert.equal(googleSession.statusCode, 200);
   assert.deepEqual(googleSession.data, {
     method: 'google', githubHandle: null, email: 'viewer@redhat.com', viewOnly: true,
+    canIssueTokens: false, maintainer: false,
   });
   assert.equal(googleSession.headers['Cache-Control'], 'no-store');
 
   const githubSession = await tokenAdminRequest(handler, { cookie: authCookie('github', 'owner') });
   assert.deepEqual(githubSession.data, {
     method: 'github', githubHandle: 'owner', email: null, viewOnly: false,
+    canIssueTokens: true, maintainer: false,
   });
 
   const tokenSession = await tokenAdminRequest(handler, { cookie: authCookie('token') });
-  assert.deepEqual(tokenSession.data, {
-    method: 'token', githubHandle: null, email: null, viewOnly: false,
-  });
+  assert.equal(tokenSession.statusCode, 401, 'legacy identity-less token sessions are retired');
 
   const reports = await tokenAdminRequest(handler, {
     path: '/reports', cookie: authCookie('google', 'viewer@redhat.com'), query: { access: 'authenticated' },
@@ -419,7 +421,7 @@ test('token admin session separates view-only identity from token administration
       query: { access: 'authenticated', id: '12345678-1234-1234-1234-123456789abc' },
     });
     assert.equal(response.statusCode, 403, `${method} ${path} must be denied for view-only readers`);
-    assert.equal(response.data.error, 'Google sign-in provides view-only report access');
+    assert.equal(response.data.error, 'This sign-in provides view-only report access');
   }
 
   const githubTokens = await tokenAdminRequest(handler, { path: '/tokens', cookie: authCookie('github', 'owner') });

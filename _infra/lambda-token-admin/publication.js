@@ -63,9 +63,10 @@ function createPublication({ store, domain, now = Date.now, uuid = crypto.random
   // All writers must use this API version before v2 issuance is enabled.
   async function adopt(legacy, owner, prefix) {
     if (!validReportId(legacy.id)) fail(400, 'Invalid report identifier');
-    const hash = crypto.createHash('sha256').update(`legacy:${legacy.id}`).digest('hex');
+    const lineage = legacy.reportId || legacy.id;
+    const hash = crypto.createHash('sha256').update(`legacy:${lineage}`).digest('hex');
     const legacyId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
-    const reportId = UUID.test(legacy.reportId) ? legacy.reportId : UUID.test(legacy.id) ? legacy.id : legacyId;
+    const reportId = UUID.test(lineage) ? lineage : legacyId;
     const existing = await locate(legacy.id);
     if (existing) return existing;
     const { doc } = await change(reportId, doc => {

@@ -53,6 +53,8 @@ function setup(overrides = {}, { reportId = id, listings = {}, onSend = () => un
       if (name === '@aws-sdk/client-s3') return commands;
       if (name === '@aws-sdk/s3-request-presigner') return { getSignedUrl: async () => 'https://upload.example/' };
       if (name === './publication-s3') return { publication: () => publication };
+      if (name === './token-policy') return require('../_infra/token-policy');
+      if (name === './maintainers.json') return objects.get('maintainers.json');
       return require(name);
     },
   };
@@ -109,6 +111,7 @@ const metadata = { action: 'metadata', title: 'New title', category: 'benchmarks
 test('listed legacy and hashed tokens revoke individually without using the display label', async () => {
   for (const hashed of [false, true]) {
     const api = setup();
+    api.objects.set('maintainers.json', { users: ['owner'] });
     const token = 'psap_rht_synthetic_token_for_test';
     const key = hashed ? `sha256:${crypto.createHash('sha256').update(token).digest('hex')}` : token;
     const other = 'psap_rht_other_synthetic_token';
@@ -128,6 +131,7 @@ test('listed legacy and hashed tokens revoke individually without using the disp
 
 test('revocation rejects short or ambiguous prefixes without writes and accepts old display labels', async () => {
   const api = setup();
+  api.objects.set('maintainers.json', { users: ['owner'] });
   const first = 'psap_rht_shared_token_A', second = 'psap_rht_shared_token_B';
   api.objects.set('tokens.json', { tokens: { [first]: { active: true }, [second]: { active: true } } });
   for (const [prefix, status] of [['psap_', 404], [first.slice(0, 20), 409]]) {

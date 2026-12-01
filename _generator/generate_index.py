@@ -230,6 +230,9 @@ footer{text-align:center;padding:1.5rem 0;font-size:0.75rem;color:#888;border-to
       <button id="upload-list-more" type="button" hidden onclick="loadIncompleteUploads(true)">Load next page</button>
     </section>
     <h2 style="font-size:1.1rem;font-weight:600;margin-bottom:1rem">Access Token Admin</h2>
+    <label for="token-reports">Reports to share (select one or more)</label>
+    <select id="token-reports" multiple size="6" style="display:block;width:100%;margin:0.5rem 0" aria-describedby="token-scope-policy"></select>
+    <p id="token-scope-policy">Read-only access to all published historical and future versions of the selected reports. Changing scope requires a replacement token.</p>
     <div style="display:flex;gap:0.5rem;margin-bottom:1rem;flex-wrap:wrap">
       <input type="text" id="token-group" class="search-box" placeholder="Group (e.g. sales, engineering)" style="width:200px;font-size:0.8rem;padding:0.4rem 0.6rem">
       <input type="text" id="token-note" class="search-box" placeholder="Note" style="flex:1;min-width:150px;font-size:0.8rem;padding:0.4rem 0.6rem">
@@ -247,6 +250,7 @@ footer{text-align:center;padding:1.5rem 0;font-size:0.75rem;color:#888;border-to
       <thead><tr style="border-bottom:2px solid var(--border)">
         <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Token</th>
         <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Group</th>
+        <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Report scope</th>
         <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Note</th>
         <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Created</th>
         <th style="text-align:left;padding:0.4rem;font-size:0.7rem;text-transform:uppercase;color:var(--text-secondary)">Expires</th>
@@ -703,6 +707,7 @@ function resumeUpload(upload) {
 
 async function initAdmin() {
   const panel = document.getElementById("admin-panel");
+  document.getElementById("token-generate-btn").disabled = true;
   if (!TOKEN_API) {
     panel.style.display = "";
     renderTokenTable([
@@ -718,7 +723,7 @@ async function initAdmin() {
     const data = await resp.json();
     isAuthenticated = true;
     if (data.viewOnly) {
-      document.getElementById("auth-status").textContent = `Signed in as ${data.email} (view only)`;
+      document.getElementById("auth-status").textContent = data.email ? `Signed in as ${data.email} (view only)` : "Signed in with scoped access token (view only)";
       document.getElementById("signin-link").hidden = true;
       document.getElementById("signout-link").hidden = false;
       document.getElementById("submit-link").hidden = true;
@@ -740,8 +745,6 @@ async function initAdmin() {
     document.getElementById("report-upload-form").hidden = !data.githubHandle;
     document.getElementById("incomplete-uploads").hidden = !data.githubHandle;
     document.getElementById("report-oauth-required").hidden = !!data.githubHandle;
-    const tokenResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
-    if (tokenResp.ok) renderTokenTable((await tokenResp.json()).tokens);
     render();
     loadPrivateEntries();
     initReportTagPicker();
@@ -749,21 +752,40 @@ async function initAdmin() {
     if (new URLSearchParams(window.location.search).has("submit")) {
       requestAnimationFrame(() => panel.scrollIntoView({ behavior: "smooth", block: "start" }));
     }
+    const tokenResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
+    if (tokenResp.ok) renderTokenTable((await tokenResp.json()).tokens);
+    try {
+      const shareableResp = await fetch(`${TOKEN_API}/reports?access=authenticated&shareable=1`, { credentials: "include" });
+      if (!shareableResp.ok) throw new Error("Could not load shareable reports");
+      const shareable = (await shareableResp.json()).reports;
+      document.getElementById("token-reports").innerHTML = shareable.map(r => `<option value="${escHtml(r.reportId || r.id)}">${escHtml(r.title)} — ${escHtml(r.reportId || r.id)}</option>`).join("");
+      document.getElementById("token-generate-btn").disabled = false;
+    } catch (_) {
+      document.getElementById("token-generate-btn").disabled = true;
+      const result = document.getElementById("token-result");
+      result.style.display = "";
+      result.textContent = "Could not load shareable reports. Refresh the hub to retry.";
+    }
   } catch (e) { return; }
 
   document.getElementById("token-generate-btn").addEventListener("click", async () => {
     const group = document.getElementById("token-group").value.trim() || "everyone";
     const note = document.getElementById("token-note").value.trim() || `${group} access`;
     const lifetimeDays = Number(document.getElementById("token-lifetime").value);
+    const selected = Array.from(document.getElementById("token-reports").selectedOptions);
+    const reportIds = selected.map(option => option.value);
+    if (!reportIds.length) { alert("Select at least one report to share."); return; }
+    if (!confirm(`Issue read-only access to these reports?\n\n${selected.map(option => option.textContent).join("\n")}\n\nIncludes all published historical and future versions.`)) return;
     const btn = document.getElementById("token-generate-btn");
     btn.disabled = true; btn.textContent = "Generating...";
     try {
       const resp = await fetch(`${TOKEN_API}/tokens`, {
         method: "POST", credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ group, note, lifetimeDays }),
+        body: JSON.stringify({ group, note, lifetimeDays, reportIds }),
       });
       const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Token creation failed");
       if (data.token) {
         const result = document.getElementById("token-result");
         result.style.display = "";
@@ -771,11 +793,17 @@ async function initAdmin() {
         result.innerHTML = `<strong>New token (${escHtml(group)}):</strong><br>${escHtml(data.token)}<br><br><em>${expiry} Copy and share with ${escHtml(group)} users. This is the only time it will be shown in full.</em>`;
         document.getElementById("token-group").value = "";
         document.getElementById("token-note").value = "";
-        const listResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
-        const listData = await listResp.json();
-        renderTokenTable(listData.tokens);
+        try {
+          const listResp = await fetch(`${TOKEN_API}/tokens`, { credentials: "include" });
+          if (!listResp.ok) throw new Error("List refresh failed");
+          const listData = await listResp.json();
+          if (!Array.isArray(listData.tokens)) throw new Error("Invalid token list");
+          renderTokenTable(listData.tokens);
+        } catch (_) {
+          alert("Token created, but the token list could not be refreshed. Copy the token shown above, then refresh the hub before creating another token.");
+        }
       }
-    } catch (e) { console.error(e); }
+    } catch (e) { alert(e.message || "Token creation failed"); }
     btn.disabled = false; btn.textContent = "Generate Token";
   });
 }
@@ -977,10 +1005,11 @@ function renderTokenTable(tokens) {
   tbody.innerHTML = tokens.map(t => `<tr style="border-bottom:1px solid var(--border)">
     <td style="padding:0.4rem;font-family:monospace">${escHtml(t.id)}</td>
     <td style="padding:0.4rem">${escHtml(t.group)}</td>
+    <td style="padding:0.4rem">${(t.reportIds || []).map(id => escHtml(id)).join("<br>")}<br><small>${t.versionPolicy === "all-published-versions" ? "All published historical and future versions" : "Legacy token — replace"}</small></td>
     <td style="padding:0.4rem">${escHtml(t.note)}</td>
     <td style="padding:0.4rem">${escHtml(t.created)}</td>
     <td style="padding:0.4rem">${escHtml(t.expires ? t.expires.slice(0, 10) : "Never")}</td>
-    <td style="padding:0.4rem"><span style="color:${t.active ? 'var(--badge-final)' : 'var(--badge-archived)'}">${t.active ? 'Active' : (t.expires && Date.parse(t.expires) <= Date.now() ? 'Expired' : 'Revoked')}</span></td>
+    <td style="padding:0.4rem"><span style="color:${t.active ? 'var(--badge-final)' : 'var(--badge-archived)'}">${t.revoked ? 'Revoked' : t.active ? 'Active' : (t.expires && Date.parse(t.expires) <= Date.now() ? 'Expired' : 'Inactive')}</span></td>
     <td style="padding:0.4rem">${t.active ? `<button onclick="revokeToken('${escHtml(t.revokePrefix || t.id)}')" style="padding:0.2rem 0.5rem;background:none;border:1px solid var(--border);border-radius:4px;font-size:0.7rem;cursor:pointer;color:var(--text-secondary)">Revoke</button>` : ''}</td>
   </tr>`).join("");
 }
@@ -1003,7 +1032,7 @@ async function revokeToken(prefix) {
       const data = await resp.json();
       renderTokenTable(data.tokens);
     } catch (_) {
-      document.getElementById("token-tbody").innerHTML = '<tr><td colspan="7">Token revoked. Refresh the hub to reload the token list.</td></tr>';
+      document.getElementById("token-tbody").innerHTML = '<tr><td colspan="8">Token revoked. Refresh the hub to reload the token list.</td></tr>';
       alert("Token revoked, but the list could not be refreshed. Refresh the hub.");
     }
   } catch (error) {

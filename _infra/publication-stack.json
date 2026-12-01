@@ -55,7 +55,8 @@
     "EdgePublicationPolicy": {
       "Type": "AWS::IAM::Policy",
       "Properties": {"PolicyName": "report-publication-v2-read", "Roles": [{"Ref": "EdgeRoleName"}], "PolicyDocument": {"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}/report-control-v2/*"}}
+        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": [{"Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}/report-control-v2/*"}, {"Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}/report-locators-v2/*"}, {"Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}/report-meta/authenticated/*"}]},
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}"}, "Condition": {"StringLike": {"s3:prefix": ["report-meta/authenticated/*", "report-locators-v2/*"]}}}
       ]}}
     },
     "WorkerRole": {

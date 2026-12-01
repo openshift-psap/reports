@@ -4,6 +4,10 @@ Report hub and report bundles are served from private S3 through CloudFront. Git
 
 See [Using the PSAP Report Hub](USING_THE_REPORT_HUB.md) for browsing, sign-in, token management, and report publishing instructions. For command-line uploads, including authentication, limits, and automation constraints, see the [CLI guide](CLI.md).
 
+Report-scoped tokens require coordinated edge/API deployment before issuing new
+tokens. See [authorization policy and rollout](./_infra/AUTH_HARDENING.md), including
+maintainer provisioning and legacy token-session invalidation.
+
 Publication V2 is **enabled in production as of 2026-11-23**: atomic bundle
 publication, seven-day incomplete-upload retention with automatic cleanup, and
 an owner-only dashboard. See the
@@ -55,7 +59,7 @@ Run `node --test tests/*.test.js` for API and form behavior tests (no AWS access
 
 The **Report Hub Tests** workflow runs the regression suite on pull requests to `main`. The deployment workflow reuses the same checks on pushes to `main` and manual deployments; deployment cannot start unless the tests pass. Test jobs have read-only repository access and need no AWS credentials or secrets.
 
-For the metadata-edit feature, deploy the updated token-admin Lambda **before** publishing the updated hub shell. The previous Lambda interprets all report PATCH requests as archive requests; the new Lambda distinguishes metadata edits from archiving. The site workflow deploys only the shell, not the Lambda.
+The GitHub Actions **Deploy PSAP Reports Full Stack** workflow validates an isolated environment, deploys the production backend, and then publishes the hub shell. Backend and membership changes are deployed only through this workflow after merge to `main` (or a workflow dispatch on `main`).
 
 ## Architecture decisions
 
